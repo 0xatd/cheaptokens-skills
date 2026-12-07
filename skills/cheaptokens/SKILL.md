@@ -19,9 +19,7 @@ CheapTokens.ai sells discounted Venice.ai API credits:
   selected daily credit reserve. The reserve is debited from prepaid
   balance each UTC day.
 
-Agents should usually pay with **USDC on Base** via the
-[x402](https://www.x402.org/) protocol. Human buyers can use card
-checkout when available. Either way, the buyer receives a real
+Buyers use Stripe card checkout at https://cheaptokens.ai/buy and receive a real
 **Venice.ai API key** that works against the OpenAI-compatible endpoint
 `https://api.venice.ai/api/v1`.
 
@@ -617,7 +615,7 @@ Venice error shapes (from `venice-errors`):
 |---|---|---|
 | `400` | Bad request shape (Zod). | Fix and re-send. Don't retry. |
 | `401` | Auth failed / key revoked. | Tell user once. Fall back to host. |
-| `402` | Out of credit / x402 payment required. | Tell user once. Offer `https://cheaptokens.ai/buy`. Fall back. |
+| `402` | Out of credit. | Tell user once. Offer `https://cheaptokens.ai/buy`. Fall back. |
 | `403` | Not entitled (beta / Pro / region). | Don't retry. Investigate. |
 | `415` | Wrong `Content-Type`. | Fix headers. Don't retry. |
 | `422` | Content policy violation. Audio paths may include `suggested_prompt`. | If `suggested_prompt` is present and user consents, retry once with it. Otherwise stop. |
@@ -665,77 +663,16 @@ silently.
 
 ---
 
-## Buying credits programmatically (wallet-aware agents)
+## Buying credits
 
-For agents with a USDC-funded Base wallet, buy directly via x402:
+Open https://cheaptokens.ai/buy to buy Same-Day Credits or a Prepaid API
+Key with Stripe card checkout. Check `GET /api/checkout/options` for card
+and Prepaid availability. Checkout has a $5 minimum and includes processing
+fees. Once payment is confirmed, save the Venice API key and use it at
+`https://api.venice.ai/api/v1`.
 
-```bash
-npm install viem x402-fetch
-```
-
-```js
-import { createWalletClient, http } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
-import { base } from 'viem/chains';
-import { wrapFetchWithPayment } from 'x402-fetch';
-
-const account = privateKeyToAccount(process.env.PRIVATE_KEY);
-const wallet  = createWalletClient({ account, chain: base, transport: http('https://mainnet.base.org') });
-const payFetch = wrapFetchWithPayment(fetch, wallet, BigInt(1_000_000)); // max $1.00 USDC
-
-const res = await payFetch('https://cheaptokens.ai/api/buy', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ usdPaid: 1.00, purchaseMode: 'spot' }),
-});
-const { veniceApiKey, purchase } = await res.json();
-// purchase.creditsIssuedUsd, purchase.expiresAt, etc.
-```
-
-Decision loop:
-
-1. `GET https://cheaptokens.ai/api/checkout/options` → discover payment routes and whether Prepaid API Key is enabled
-2. `GET https://cheaptokens.ai/api/pricing` → check time-based `discountPercent`, `supply.remaining`
-3. `GET https://cheaptokens.ai/api/supply` → confirm not sold out
-4. `POST https://cheaptokens.ai/api/buy { usdPaid, purchaseMode: "spot" }` via `payFetch`
-   - Prepaid: `{ usdPaid, purchaseMode: "prepaid", dailyReservedUsd }`
-   - New Prepaid API Keys start tomorrow UTC. If you send `reserveStart`, it must be `"tomorrow"`.
-   - The daily reserve must fit the unreserved capacity available for that start date.
-5. Use `veniceApiKey` against `https://api.venice.ai/api/v1`
-6. `GET https://cheaptokens.ai/api/status/<last6>` to monitor balance
-7. For Same-Day, buy again before `expiresAt` if the task is not done.
-   For Prepaid, monitor `keyBalanceUsd` and top up before the next daily
-   reserve cannot be funded.
-
-Discount curve (approximate):
-
-| UTC hour | Typical discount |
-|---|---|
-| 00:00 | ~30% |
-| 12:00 | ~40–45% |
-| 18:00 | ~60–65% |
-| 21:00 | ~75–80% |
-| 22:30 | ~85–90% |
-
-Prepaid API Key purchases use a flat prepaid discount and create one
-reusable key with prepaid balance plus a daily credit reserve. New
-Prepaid API Keys start tomorrow UTC.
-
-CheapTokens-specific error codes on `/api/buy`:
-
-| Code | HTTP | Action |
-|---|---|---|
-| `AMOUNT_BELOW_MINIMUM` | 400 | Increase `usdPaid` (min $0.50 in credits). |
-| `INVALID_PRECISION` | 400 | Round `usdPaid` to 2 decimals. |
-| `PAYMENT_INVALID` | 402 | Check USDC balance, retry. |
-| `SOLD_OUT_TODAY` | 409 | Wait for 00:00 UTC, reduce amount, or use Prepaid if capacity is available. |
-| `AMOUNT_EXCEEDS_REMAINING` | 409 | Reduce or check `/api/supply`. |
-| `PAYMENT_REPLAY` | 409 | Start a new purchase. |
-| `PAYMENT_SESSION_EXPIRED` | 410 | Start a new purchase. |
-| `RATE_LIMITED` | 429 | Backoff with jitter. |
-| `VENICE_KEY_FAILED` | 502 | Retry — USDC was not charged. |
-| `VERIFIER_UPSTREAM_ERROR` | 502 | Retry with backoff. |
-| `PAYMENTS_TEMPORARILY_UNAVAILABLE` | 503 | Wait ~60s, check `/api/payments/health`. |
+New Prepaid API Keys start tomorrow UTC. Monitor their daily credit reserve
+and balance from the Account page.
 
 ---
 
@@ -771,22 +708,8 @@ Issued: <ISO-8601 timestamp>
 - `POST /api/wallet/purchases` → list purchases for this wallet
 - `POST /api/wallet/reveal`    → reveal full key for a given purchase
 - `POST /api/wallet/reissue`   → revoke + reissue key (remaining balance)
-- `POST /api/buy` with `topUpKeyLast6` → top up supported Prepaid API Keys after x402 payment
 
 Wallet endpoints: `{ walletAddress, signature, nonce, issuedAt, purchaseId? }`.
-
----
-
-## Blockchain summary
-
-| Field | Value |
-|---|---|
-| Chain | Base (8453) or Base Sepolia (84532) |
-| Asset | USDC |
-| USDC (Base) | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
-| USDC (Base Sepolia) | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
-| Protocol | x402 `exact` scheme (EIP-712 signed USDC authorization) |
-| `payTo` address | Read dynamically from the `402` response — do not hardcode |
 
 ---
 
@@ -798,12 +721,9 @@ CheapTokens endpoints:
 - `GET  https://cheaptokens.ai/api/pricing`
 - `GET  https://cheaptokens.ai/api/supply`
 - `GET  https://cheaptokens.ai/api/checkout/options`
-- `GET  https://cheaptokens.ai/api/payments/health`
-- `POST https://cheaptokens.ai/api/buy`
 - `POST https://cheaptokens.ai/api/stripe/recover`
 - `POST https://cheaptokens.ai/api/stripe/recover/claim`
 - `POST https://cheaptokens.ai/api/wallet/{purchases,reveal,reissue}`
-- `POST https://cheaptokens.ai/api/buy` with `topUpKeyLast6` for x402 Prepaid top-ups
 - `GET|POST https://cheaptokens.ai/api/playground/models`
 - `POST https://cheaptokens.ai/api/playground/{chat,image,speech}`
 
